@@ -5,7 +5,7 @@ import type { SessionEnv } from './types';
 
 type LoginBody = { password?: string };
 
-async function health(env: SessionEnv): Promise<Response> {
+export async function health(env: SessionEnv): Promise<Response> {
   try {
     await env.DB.prepare('SELECT 1').first();
     return json({

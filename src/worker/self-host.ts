@@ -1,5 +1,5 @@
-import { accessRoute } from './access';
-import { getSession } from './auth';
+import { accessRoute, health } from './access';
+import { getSession, verifiedClientFingerprint } from './auth';
 import { apiError, assertSameOrigin, HttpError, json, readJson, withSecurityHeaders } from './http';
 import { type RelayEnv } from './relay/profile';
 import { RelayFailure } from './relay/protocol';
@@ -8,17 +8,25 @@ import { resolveMail, syncMailbox } from './relay/sync';
 import { runMailboxSegment } from './relay/listener';
 
 async function handle(request: Request, env: RelayEnv) {
-  const path = new URL(request.url).pathname;
+  const url = new URL(request.url);
+  const path = url.pathname;
+  if (env.ADMIN_CERT_HOST) {
+    if (url.hostname !== env.ADMIN_CERT_HOST && path === '/' && request.method === 'GET')
+      return Response.redirect(`https://${env.ADMIN_CERT_HOST}/`, 302);
+    if (url.hostname !== env.ADMIN_CERT_HOST || !verifiedClientFingerprint(request, env.ADMIN_CERT_FINGERPRINTS))
+      throw new HttpError(403, 'device_required', '请使用已登记的设备证书打开管理页。');
+    if (path === '/api/health' && request.method === 'GET') return health(env);
+    if (path === '/api/session' && request.method === 'GET')
+      return json({ authenticated: true, user: { email: env.ADMIN_EMAIL }, admin: true, edition: 'imap', deviceAccess: true });
+  }
   if (!path.startsWith('/api/')) return env.ASSETS.fetch(request);
-  if (!env.ADMIN_PASSWORD || !env.SESSION_SECRET)
-    throw new HttpError(503, 'setup_required', '请先设置实例的管理员密码和会话密钥。');
-  const access = accessRoute(request, env, 'imap');
-  if (access) return access;
-  if (
-    !(await getSession(request, env.ADMIN_EMAIL, env.SESSION_SECRET, env.ADMIN_CERT_FINGERPRINTS))
-      .authenticated
-  ) {
-    throw new HttpError(401, 'authentication_required', '请先登录转发设置。');
+  if (!env.ADMIN_CERT_HOST) {
+    if (!env.ADMIN_PASSWORD || !env.SESSION_SECRET)
+      throw new HttpError(503, 'setup_required', '请先设置实例的管理员密码和会话密钥。');
+    const access = accessRoute(request, env, 'imap');
+    if (access) return access;
+    if (!(await getSession(request, env.ADMIN_EMAIL, env.SESSION_SECRET, env.ADMIN_CERT_FINGERPRINTS)).authenticated)
+      throw new HttpError(401, 'authentication_required', '请先登录转发设置。');
   }
   if (request.method === 'GET' && path === '/api/relay') return json(await status(env));
   if (request.method !== 'POST') throw new HttpError(404, 'not_found', '找不到此接口。');

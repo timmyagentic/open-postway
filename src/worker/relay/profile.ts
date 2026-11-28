@@ -4,6 +4,7 @@ import { HttpError } from '../http';
 import type { SessionEnv } from '../types';
 
 export interface RelayEnv extends SessionEnv {
+  ADMIN_CERT_HOST?: string;
   MAIL_ACCOUNT_KEY: string;
   GMAIL_CLIENT_ID?: string;
   GMAIL_CLIENT_SECRET?: string;
