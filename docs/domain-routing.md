@@ -51,3 +51,5 @@ codex plugin add open-postway@open-postway-tools
 When switching from the Agentic Mailbox plugin, install OpenPostway first. Its CLI reuses existing profiles and accepts both `OPEN_POSTWAY_SESSION_FILE` and the earlier `AGENTIC_MAILBOX_SESSION_FILE` override. After verifying your profiles, the old plugin can be removed with `codex plugin remove agentic-mailbox@agentic-mailbox-tools`.
 
 The hosted Worker and product site are maintained in [personal-hub](https://github.com/timmyagentic/personal-hub). Version tags publish source releases. See [diagnostics](diagnostics.md) for troubleshooting and [LICENSE](../LICENSE) for the license.
+
+To deliver unallocated addresses to the administrator's confirmed destination, set `ADMIN_CATCH_ALL_DOMAINS` to the exact receiving domains, separated by commas. Point each domain's Cloudflare Email Routing catch-all at the domain Worker. Explicit address rules take priority. Existing member relays keep their own destinations and disabled aliases are rejected.

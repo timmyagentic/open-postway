@@ -3,7 +3,7 @@ import type { MailboxProfile, MailboxStatus, RelayIssue } from '../../shared/mai
 import { HttpError } from '../http';
 import { openCredential, sealCredential } from './credentials';
 import { googleEnabled, parseSetup, sourceKey, type RelayEnv } from './profile';
-import { latestUid, mailboxAuth, RelayFailure, sendSmtp, withInbox, type Passwords } from './protocol';
+import { latestUid, mailboxAuth, RelayFailure, sendRelay, withInbox, type Passwords } from './protocol';
 
 export type Route = {
   generation: string;
@@ -37,6 +37,7 @@ export async function status(env: RelayEnv): Promise<MailboxStatus> {
   const busy = (row?.lock_until ?? 0) > Date.now();
   return {
     googleEnabled: googleEnabled(env),
+    senderAddress: env.RELAY_FROM,
     active: row
       ? {
           profile: JSON.parse(row.profile),
@@ -97,7 +98,7 @@ export async function startSetup(env: RelayEnv, data: unknown) {
     )
     .run();
   try {
-    await sendSmtp(profile, auth, {
+    await sendRelay(env, profile, auth, {
       subject: '确认 OpenPostway 中转收件地址',
       text: '请在发起设置的页面输入确认码 ' + code + '。此码 15 分钟内有效。',
     });

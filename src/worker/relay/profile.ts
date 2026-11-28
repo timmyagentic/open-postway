@@ -5,6 +5,8 @@ import type { SessionEnv } from '../types';
 
 export interface RelayEnv extends SessionEnv {
   ADMIN_CERT_HOST?: string;
+  RELAY_FROM?: string;
+  EMAIL?: SendEmail;
   MAIL_ACCOUNT_KEY: string;
   GMAIL_CLIENT_ID?: string;
   GMAIL_CLIENT_SECRET?: string;
@@ -61,6 +63,7 @@ export function parseSetup(input: unknown, env: RelayEnv) {
   const destination = internetMailbox(data.destination);
   if (!address || !destination || address.toLowerCase() === destination.toLowerCase())
     invalid('请填写有效且不同的中转邮箱和目标邮箱。');
+  if (env.RELAY_FROM?.toLowerCase() === destination.toLowerCase()) invalid('目标邮箱不能与代发地址相同。');
   const custom = provider === 'custom';
   const hosts = custom ? null : presetHosts[provider];
   const auth = data.auth === 'google' ? 'google' : 'password';

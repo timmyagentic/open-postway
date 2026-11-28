@@ -124,7 +124,7 @@ export async function upcoming(client: ImapFlow, after: number, probeEmpty = fal
 
 const maxBytes = 12 * 1024 * 1024;
 
-export async function readNewMail(client: ImapFlow, uid: number, p: MailboxProfile) {
+export async function readNewMail(client: ImapFlow, uid: number, p: MailboxProfile, sender = p.address) {
   const item = await client.fetchOne(
     String(uid),
     { source: { maxLength: maxBytes + 1 }, size: true },
@@ -139,8 +139,8 @@ export async function readNewMail(client: ImapFlow, uid: number, p: MailboxProfi
   if (!item.source?.length || (item.size !== undefined && item.source.length < item.size))
     throw new RelayFailure('imap');
   try {
-    const { original, subject, replyTo } = await readOriginal(item.source, [p.address]);
-    if (original.headers.some((h) => h.key.toLowerCase() === 'x-openpostway-relay')) return null;
+    const { original, subject, replyTo } = await readOriginal(item.source, [p.address, sender]);
+    if (original.headers.some((h) => ['x-openpostway-relay', 'x-agentic-mailbox-relay'].includes(h.key.toLowerCase()))) return null;
     return {
       subject,
       replyTo: replyTo ?? undefined,
@@ -162,7 +162,35 @@ export async function readNewMail(client: ImapFlow, uid: number, p: MailboxProfi
 
 type Content = NonNullable<Awaited<ReturnType<typeof readNewMail>>> | { subject: string; text: string };
 
-export async function sendSmtp(p: MailboxProfile, auth: MailAuth, content: Content, messageId?: string) {
+export async function sendRelay(env: RelayEnv, p: MailboxProfile, auth: MailAuth, content: Content, messageId?: string) {
+  if (env.RELAY_FROM) {
+    if (!env.EMAIL || env.RELAY_FROM.toLowerCase() === p.destination.toLowerCase()) throw new RelayFailure('rejected');
+    const original = 'attachments' in content ? content : undefined;
+    try {
+      await env.EMAIL.send({
+        from: p.name ? { name: p.name, email: env.RELAY_FROM } : env.RELAY_FROM,
+        to: p.destination, subject: content.subject, text: content.text, html: original?.html,
+        replyTo: original?.replyTo,
+        headers: { 'Auto-Submitted': 'auto-generated', 'X-OpenPostway-Relay': '1',
+          'X-Agentic-Mailbox-Original-To': p.address },
+        attachments: original?.attachments.map((part): EmailAttachment => {
+          const file = { filename: part.filename, type: part.contentType, content: part.content };
+          return part.contentDisposition === 'inline' && part.cid
+            ? { ...file, disposition: 'inline', contentId: part.cid }
+            : { ...file, disposition: 'attachment' };
+        }),
+      });
+    } catch (error) {
+      const code = (error as { code?: string } | null)?.code;
+      if (code === 'E_RATE_LIMIT_EXCEEDED' || code === 'E_DAILY_LIMIT_EXCEEDED') throw new RelayFailure('smtp');
+      throw new RelayFailure(code?.startsWith('E_') && !['E_INTERNAL_SERVER_ERROR', 'E_DELIVERY_FAILED'].includes(code) ? 'rejected' : 'uncertain');
+    }
+    return;
+  }
+  return sendSmtp(p, auth, content, messageId);
+}
+
+async function sendSmtp(p: MailboxProfile, auth: MailAuth, content: Content, messageId?: string) {
   const transport = nodemailer.createTransport({
     getSocket: smtpSocket(p.smtp),
     host: p.smtp.host,

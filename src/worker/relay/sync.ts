@@ -2,7 +2,7 @@ import type { ImapFlow } from 'imapflow';
 import type { MailAuth } from './protocol';
 import type { MailboxProfile, RelayIssue } from '../../shared/mailbox';
 import { HttpError } from '../http';
-import { latestUid, readNewMail, RelayFailure, sendSmtp, upcoming, withInbox } from './protocol';
+import { latestUid, readNewMail, RelayFailure, sendRelay, upcoming, withInbox } from './protocol';
 import type { RelayEnv } from './profile';
 import { active, routeAuth, type Route } from './store';
 
@@ -74,7 +74,7 @@ export async function syncMailbox(env: RelayEnv, opened?: OpenInbox): Promise<Dr
       for (const next of opened?.candidates ?? (await upcoming(client, cursor))) {
         if (next <= cursor) continue;
         uid = next;
-        const content = await readNewMail(client, uid, profile);
+        const content = await readNewMail(client, uid, profile, env.RELAY_FROM);
         if (!content) {
           if (!(await update('last_uid=?,problem=NULL', uid)).meta.changes) return { state: 'stop' };
           cursor = uid;
@@ -89,7 +89,7 @@ export async function syncMailbox(env: RelayEnv, opened?: OpenInbox): Promise<Dr
         if (opened) opened.budget.submits--;
         const domain = profile.address.split('@')[1];
         const messageId = `<postway.${row.generation}.${validity}.${uid}@${domain}>`;
-        await sendSmtp(profile, auth, content, messageId);
+        await sendRelay(env, profile, auth, content, messageId);
         if (!(await update('last_uid=?,in_flight=NULL,sent_at=?', uid, Date.now())).meta.changes)
           return { state: 'stop' };
         cursor = uid;

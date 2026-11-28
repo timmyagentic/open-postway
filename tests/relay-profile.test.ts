@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import { parseSetup, type RelayEnv } from '../src/worker/relay/profile';
-import { mailboxAuth, RelayFailure } from '../src/worker/relay/protocol';
+import { mailboxAuth, RelayFailure, sendRelay } from '../src/worker/relay/protocol';
 
 const env = {} as RelayEnv;
 const input = { address: 'relay@example.org', destination: 'target@example.net', password: 'fixture' };
@@ -35,6 +35,20 @@ describe('self-hosted mail provider configuration', () => {
     expect(passwords.smtpPassword).toBe('separate');
     expect(() => parseSetup({ ...data, smtp: { ...server, tls: 'none' } }, env)).toThrow();
     expect(() => parseSetup({ ...data, destination: input.address.toUpperCase() }, env)).toThrow();
+  });
+  it('re-sends IMAP mail with the configured domain sender and preserves an ambiguous outcome', async () => {
+    const send = vi.fn().mockResolvedValue({messageId:'new'});
+    const fixed = { ...env, RELAY_FROM: 'hello@example.com', EMAIL: { send } } as RelayEnv;
+    const {profile, passwords} = parseSetup({ ...input, provider: '163', name: 'Assistant' }, fixed);
+    const content = {subject:'Subject', text:'Body', html:undefined, attachments:[], replyTo:'author@example.net'};
+    await sendRelay(fixed, profile, passwords, content);
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({
+      from: {name:'Assistant',email:fixed.RELAY_FROM}, to:input.destination, replyTo:content.replyTo,
+      headers: expect.objectContaining({'X-OpenPostway-Relay':'1'}),
+    }));
+    send.mockRejectedValueOnce(new Error('lost acknowledgement'));
+    await expect(sendRelay(fixed, profile, passwords, content)).rejects.toEqual(new RelayFailure('uncertain'));
+    expect(() => parseSetup({ ...input, provider:'163', destination:fixed.RELAY_FROM }, fixed)).toThrow();
   });
   it('refreshes a Google token for both mail protocols and surfaces revocation', async () => {
     const google = {

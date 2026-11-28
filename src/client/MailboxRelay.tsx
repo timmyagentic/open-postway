@@ -183,7 +183,7 @@ function Setup({
           目标邮箱
           <input name="destination" type="email" required defaultValue={active?.destination} />
         </label>
-        <p className="field-hint">确认码将由中转邮箱寄到这个地址。启用后，仅处理连接以来的新邮件。</p>
+        <p className="field-hint">确认码会寄到这个地址。启用后，仅处理连接以来的新邮件。</p>
         <button className="primary">{busy ? '正在连接…' : '连接并发送确认码'}</button>
       </fieldset>
     </form>
@@ -252,6 +252,7 @@ export default function MailboxRelay() {
           <p className="mail-path">
             <strong>{route.profile.address}</strong> → <strong>{route.profile.destination}</strong>
           </p>
+          {state?.senderAddress && <p>代发地址 {state.senderAddress}</p>}
           <p>{route.listener ? listening[route.listener] : '等待监听任务启动'}</p>
           {route.checkedAt && <p>上次检查 {new Date(route.checkedAt).toLocaleString()}</p>}
           {route.sentAt && <p>上次成功代发 {new Date(route.sentAt).toLocaleString()}</p>}
