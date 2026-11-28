@@ -122,6 +122,16 @@ describe('relay sender identity', () => {
     return event;
   }
 
+  it('omits a matching reply address and escapes sender text in HTML-only messages', async () => {
+    const { relay } = await setRelaySenderName(env, 'admin', display);
+    send.mockResolvedValue({});
+    const raw = ['From: "<img> & Team" <author@example.net>', 'Reply-To: AUTHOR@example.net',
+      'Content-Type: text/html; charset=utf-8', '', '<p>Original body</p>'].join('\r\n');
+    await worker.email(incoming(relay, raw).event, env);
+    const {html} = send.mock.lastCall![0];
+    expect(html.trimEnd()).toBe('<div>原发件人：&lt;img&gt; &amp; Team &lt;author@example.net&gt;<br>原收件邮箱：' + relay + '</div><hr><p>Original body</p>');
+  });
+
   it('creates new messages from the same identity for aliases and the relay, carrying the original body and files', async () => {
     const { relay } = await setRelaySenderName(env, 'admin', display);
     const alias = (await createAlias(env, { localPart: 'orders' })).address;
@@ -143,6 +153,10 @@ describe('relay sender identity', () => {
         replyTo: 'reply@example.net', headers: { 'X-Agentic-Mailbox-Original-To': to, 'X-Agentic-Mailbox-Relay': 'mail.example.org' } });
       expect(out).not.toHaveProperty('cc'); expect(out).not.toHaveProperty('bcc');
       expect(out.headers).not.toHaveProperty('Message-ID');
+      expect(out.text.split('\n').slice(0, 4)).toEqual([
+        '原发件人：Author <author@example.net>', '原收件邮箱：' + to, '回复地址：reply@example.net', '',
+      ]);
+      expect(out.html).toContain('原发件人：Author &lt;author@example.net&gt;<br>原收件邮箱：' + to + '<br>回复地址：reply@example.net</div>');
       expect(out.html).toContain('cid:logo'); expect(out.text).toContain('Fixture body');
       expect(out.attachments).toHaveLength(1);
       expect(out.attachments[0]).toMatchObject({ filename: 'logo.png', type: 'image/png', disposition: 'inline', contentId: 'logo' });

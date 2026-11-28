@@ -40,7 +40,7 @@ describe('self-hosted mail provider configuration', () => {
     const send = vi.fn().mockResolvedValue({messageId:'new'});
     const fixed = { ...env, RELAY_FROM: 'hello@example.com', EMAIL: { send } } as RelayEnv;
     const {profile, passwords} = parseSetup({ ...input, provider: '163', name: 'Assistant' }, fixed);
-    const content = {subject:'Subject', text:'Body', html:undefined, attachments:[], replyTo:'author@example.net'};
+    const content = {author:'author@example.net', subject:'Subject', text:'Body', html:undefined, attachments:[], replyTo:'author@example.net'};
     await sendRelay(fixed, profile, passwords, content);
     expect(send).toHaveBeenCalledWith(expect.objectContaining({
       from: {name:'Assistant',email:fixed.RELAY_FROM}, to:input.destination, replyTo:content.replyTo,
