@@ -24,6 +24,7 @@ export type RelayIssue =
 
 export type MailboxStatus = {
   googleEnabled: boolean;
+  senderAddress?: string;
   active: {
     profile: MailboxProfile;
     generation: string;

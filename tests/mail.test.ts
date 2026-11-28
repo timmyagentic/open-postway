@@ -83,6 +83,24 @@ describe('forwarding delivery', () => {
     expect(mail.rejected).toHaveBeenCalledOnce();
   });
 
+  it('sends new addresses in catch-all domains to the admin while preserving allocated recipients', async () => {
+    env.ADMIN_CATCH_ALL_DOMAINS = 'mail.example.org, second.example.org';
+    await getSettings(env, 'admin');
+    const member = await getSettings(env, owner);
+    sql.prepare('UPDATE forwarding_settings SET destination = ? WHERE owner = ?').run(other, owner);
+    await createAlias(env, {localPart:'disabled'});
+    sql.exec("UPDATE aliases SET status='disabled' WHERE local_part='disabled'");
+    for (const [to, destination] of [['new+tag@second.example.org','old@example.org'], ['new@mail.example.org','old@example.org'], [member.relay,other]]) {
+      const mail = message(to);
+      await worker.email(mail.event, env);
+      expect(mail.forwarded.mock.calls[0][0]).toBe(destination);
+    }
+    for (const to of ['disabled@mail.example.org','new@elsewhere.org']) {
+      const mail = message(to); await worker.email(mail.event, env);
+      expect(mail.rejected).toHaveBeenCalledOnce();
+    }
+  });
+
   it('propagates a transport failure and lets a later delivery attempt forward', async () => {
     const mail = message((await getSettings(env, 'admin')).relay);
     mail.forwarded.mockRejectedValueOnce(Error('private transport detail'));

@@ -14,7 +14,8 @@ type SettingsRow = {
 
 export function destinationAddress(env: Env, value: unknown): string | null {
   const address = internetMailbox(value)?.toLowerCase();
-  if (!address || address.length > 90 || address.endsWith('@' + env.PRIMARY_DOMAIN.trim().toLowerCase()) || address.endsWith('.invalid')) return null;
+  if (!address || address.length > 90 || address.endsWith('@' + env.PRIMARY_DOMAIN.trim().toLowerCase()) || address.endsWith('.invalid')
+    || (env.ADMIN_CATCH_ALL_DOMAINS ?? '').toLowerCase().split(/[\s,]+/).includes(address.split('@')[1])) return null;
   return address;
 }
 

@@ -12,6 +12,7 @@ export interface SessionEnv {
 export interface Env extends SessionEnv {
   EMAIL: SendEmail;
   PRIMARY_DOMAIN: string;
+  ADMIN_CATCH_ALL_DOMAINS?: string;
   FORWARD_TO?: string;
   ROUTING_ACCOUNT_ID?: string;
   ROUTING_API_TOKEN?: string;
