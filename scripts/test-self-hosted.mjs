@@ -331,6 +331,7 @@ try {
   assert.equal(forwarded.cc, undefined);
   assert.equal(forwarded.replyTo[0].address, 'replies@example.test');
   assert.equal(forwarded.subject, 'OpenPostway integration');
+  assert.ok(forwarded.text.startsWith('原发件人：' + author + '\n原收件邮箱：' + source + '\n回复地址：replies@example.test'), forwarded.text);
   assert.match(forwarded.text, /source text/);
   assert.match(forwarded.html, /source text/);
   assert.deepEqual([...new Uint8Array(forwarded.attachments[0].content)], [0, 1, 255]);

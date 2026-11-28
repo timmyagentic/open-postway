@@ -139,13 +139,13 @@ export async function readNewMail(client: ImapFlow, uid: number, p: MailboxProfi
   if (!item.source?.length || (item.size !== undefined && item.source.length < item.size))
     throw new RelayFailure('imap');
   try {
-    const { original, subject, replyTo } = await readOriginal(item.source, [p.address, sender]);
+    const { original, author, subject, replyTo, body } = await readOriginal(item.source, [p.address, sender], p.address);
     if (original.headers.some((h) => ['x-openpostway-relay', 'x-agentic-mailbox-relay'].includes(h.key.toLowerCase()))) return null;
     return {
       subject,
       replyTo: replyTo ?? undefined,
-      text: original.text || (original.html ? undefined : '（原邮件无正文）'),
-      html: original.html || undefined,
+      author,
+      ...body,
       attachments: original.attachments.map((part, i) => ({
         filename: part.filename ?? 'attachment-' + (i + 1),
         contentType: part.mimeType,
@@ -172,7 +172,8 @@ export async function sendRelay(env: RelayEnv, p: MailboxProfile, auth: MailAuth
         to: p.destination, subject: content.subject, text: content.text, html: original?.html,
         replyTo: original?.replyTo,
         headers: { 'Auto-Submitted': 'auto-generated', 'X-OpenPostway-Relay': '1',
-          'X-Agentic-Mailbox-Original-To': p.address },
+          'X-Agentic-Mailbox-Original-To': p.address,
+          ...(original?.author ? { 'X-Agentic-Mailbox-Original-From': original.author } : {}) },
         attachments: original?.attachments.map((part): EmailAttachment => {
           const file = { filename: part.filename, type: part.contentType, content: part.content };
           return part.contentDisposition === 'inline' && part.cid
