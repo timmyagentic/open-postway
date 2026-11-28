@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src/worker';
+import selfHost from '../src/worker/self-host';
 import type { Env } from '../src/worker/types';
 
 const env = {
@@ -150,5 +151,31 @@ describe('administrator certificate login', () => {
     const cookie = passwordLogin.headers.get('set-cookie')?.split(';')[0] ?? '';
     const passwordSession = await worker.fetch(certificateRequest('/api/session', { headers: { cookie } }), certificateEnv);
     await expect(passwordSession.json()).resolves.toMatchObject({ authenticated: true });
+  });
+});
+
+describe('self-hosted device access', () => {
+  const deviceEnv = { ...certificateEnv, ADMIN_CERT_HOST: 'vault.example', MAIL_ACCOUNT_KEY: '' };
+  it('opens settings directly without issuing or requiring a cookie', async () => {
+    const session = await selfHost.fetch(certificateRequest('/api/session', {}, verifiedCertificate), deviceEnv);
+    expect(await session.json()).toMatchObject({ authenticated: true, deviceAccess: true, edition: 'imap' });
+    expect(session.headers.has('set-cookie')).toBe(false);
+    expect(await (await selfHost.fetch(certificateRequest('/', {}, verifiedCertificate), deviceEnv)).text()).toBe('asset');
+  });
+
+  it('requires the device on assets and APIs even with a valid password, cookie or claimed header', async () => {
+    for (const path of ['/', '/api/relay', '/api/session']) {
+      const response = await selfHost.fetch(certificateRequest(path, {
+        method: 'POST', headers: { cookie: 'session=old', 'cf-cert-fingerprint': allowedFingerprint },
+        body: JSON.stringify({password: env.ADMIN_PASSWORD}),
+      }), deviceEnv);
+      expect(response.status).toBe(403);
+    }
+    expect((await selfHost.fetch(certificateRequest('/api/relay', {}, { ...verifiedCertificate, certRevoked: '1' }), deviceEnv)).status).toBe(403);
+    expect((await selfHost.fetch(certificateRequest('/api/relay', {}, verifiedCertificate, 'https://other.example'), deviceEnv)).status).toBe(403);
+    expect((await selfHost.fetch(new Request('https://other.example/'), deviceEnv)).headers.get('location')).toBe('https://vault.example/');
+    expect((await selfHost.fetch(certificateRequest('/api/relay/check', {
+      method: 'POST', headers: {origin: 'https://other.example'}, body: '{}'
+    }, verifiedCertificate), deviceEnv)).status).toBe(403);
   });
 });

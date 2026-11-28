@@ -20,6 +20,7 @@ export type SessionPayload = {
   authenticated: boolean;
   user: { email: string } | null;
   edition?: 'hosted' | 'imap';
+  deviceAccess?: boolean;
   admin?: boolean;
 };
 

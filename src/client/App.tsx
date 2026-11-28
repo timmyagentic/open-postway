@@ -61,7 +61,7 @@ export default function App() {
   }
   return <>
     <header><div className="bar"><span className="brand"><span className="mark" aria-hidden="true">↗</span>OpenPostway</span>
-      {session?.authenticated && <button className="link" onClick={() => void logout()}>退出登录</button>}</div></header>
+      {session?.authenticated && !session.deviceAccess && <button className="link" onClick={() => void logout()}>退出登录</button>}</div></header>
     {error && <div className="notice" role="alert">{error} <button onClick={() => void refresh().catch(e => setError(e.message))}>重新连接</button></div>}
     {session?.authenticated ? (session.edition === 'imap' ? <MailboxRelay /> : <Forwarding admin={Boolean(session.admin)} />) :
       session ? <Login hosted={session.edition === 'hosted'} imap={session.edition === 'imap'} onLogin={refresh} /> :

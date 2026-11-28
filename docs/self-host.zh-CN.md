@@ -32,6 +32,8 @@ openssl rand -base64 32 | npx wrangler secret put MAIL_ACCOUNT_KEY --config wran
 
 从五分钟轮询版升级时，沿用现有 Worker、数据库和密钥，把本机 `wrangler.self-hosted.jsonc` 的 `triggers.crons` 改为 `["* * * * *"]`。先迁移数据库，再发布 Worker。更新代码后依次运行 `npm ci`、`npm run db:migrate:remote` 和 `npm run deploy:self-hosted` 即可。重新生成邮箱加密密钥后需要再次连接邮箱。
 
+如需用设备证书直接打开管理页，请给 Worker 绑定自定义域名，在 Cloudflare 为该主机启用客户端证书认证。在部署配置的 `vars` 中将 `ADMIN_CERT_HOST` 设为该主机名，`ADMIN_CERT_FINGERPRINTS` 填入允许访问的客户端证书 SHA-256 指纹，多个指纹用逗号隔开，再部署。管理页和接口均逐次校验证书。原 workers.dev 首页会跳转到证书入口。
+
 ## 连接中转邮箱
 
 用管理员密码打开你自己的管理页。在「连接邮箱」中选一类服务，填写中转邮箱、发件人显示名和目标邮箱。

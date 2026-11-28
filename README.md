@@ -38,6 +38,8 @@ openssl rand -base64 32 | npx wrangler secret put MAIL_ACCOUNT_KEY --config wran
 
 For an existing IMAP installation, keep its Worker, D1 database and secrets. In your local `wrangler.self-hosted.jsonc`, change the old `*/5 * * * *` trigger to `* * * * *`. Apply D1 migrations before deploying the new Worker. Run `npm ci`, `npm run db:migrate:remote`, then `npm run deploy:self-hosted` on the updated checkout. Replacing the encryption key requires reconnecting the mailbox.
 
+To open settings directly with a device certificate, attach a Workers Custom Domain and enable Cloudflare client certificate authentication on that hostname. Set `vars.ADMIN_CERT_HOST` to the hostname and `ADMIN_CERT_FINGERPRINTS` to the SHA-256 fingerprint of each trusted client certificate (comma-separated). Deploy these settings together. The device must present a registered certificate on every request. The old workers.dev homepage redirects to the certificate hostname.
+
 ### 2. Connect a mailbox
 
 Open your instance URL and sign in with the administrator password. Choose a preset and enter your relay address, a sender display name if desired, and your destination. The settings page authenticates to IMAP and sends a confirmation code through the configured SMTP account. Enter the 12-character code from the destination mailbox to activate forwarding.
