@@ -21,12 +21,12 @@ export type OpenInbox = {
   budget: { submits: number };
 };
 
-export async function syncMailbox(env: RelayEnv, opened?: OpenInbox): Promise<DrainResult> {
+export async function syncMailbox(env: RelayEnv, sourceId: string, opened?: OpenInbox): Promise<DrainResult> {
   const run = crypto.randomUUID();
   const now = Date.now();
   const row = await env.DB.prepare(
     `UPDATE mailbox_relay SET lock_id=?,lock_until=?,checked_at=?
-    WHERE slot='active' AND lock_until<=? AND in_flight IS NULL AND COALESCE(problem,'')!='reset'
+    WHERE slot=? AND paused=0 AND lock_until<=? AND in_flight IS NULL AND COALESCE(problem,'')!='reset'
     AND (? IS NULL OR (generation=? AND uid_validity=?))
     RETURNING *`,
   )
@@ -34,6 +34,7 @@ export async function syncMailbox(env: RelayEnv, opened?: OpenInbox): Promise<Dr
       run,
       now + leaseMs,
       now,
+      sourceId,
       now,
       opened?.generation ?? null,
       opened?.generation ?? null,
@@ -42,9 +43,10 @@ export async function syncMailbox(env: RelayEnv, opened?: OpenInbox): Promise<Dr
     .first<Route>();
   if (!row) {
     if (!opened) return { state: 'stop' };
-    const current = await active(env);
+    const current = await active(env, sourceId);
     if (
       !current ||
+      current.paused ||
       current.generation !== opened.generation ||
       current.uid_validity !== opened.expectedValidity ||
       current.problem === 'reset' ||
@@ -59,8 +61,8 @@ export async function syncMailbox(env: RelayEnv, opened?: OpenInbox): Promise<Dr
     return { state: 'ok', cursor: current.last_uid };
   }
   const update = (sql: string, ...args: (string | number | null)[]) =>
-    env.DB.prepare('UPDATE mailbox_relay SET ' + sql + " WHERE slot='active' AND lock_id=?")
-      .bind(...args, run)
+    env.DB.prepare('UPDATE mailbox_relay SET ' + sql + ' WHERE slot=? AND lock_id=?')
+      .bind(...args, sourceId, run)
       .run();
   let uid: number | null = null;
   let completed = false;
@@ -81,10 +83,11 @@ export async function syncMailbox(env: RelayEnv, opened?: OpenInbox): Promise<Dr
           continue;
         }
         // Persist before talking to SMTP. A lost final acknowledgment must not cause an automatic duplicate.
-        if (
-          !(await update('in_flight=?,problem=NULL,lock_until=?', uid, Date.now() + leaseMs)).meta.changes
-        )
-          return { state: 'stop' };
+        const claimed = await env.DB.prepare(
+          `UPDATE mailbox_relay SET in_flight=?,problem=NULL,lock_until=?
+          WHERE slot=? AND lock_id=? AND paused=0`,
+        ).bind(uid, Date.now() + leaseMs, sourceId, run).run();
+        if (!claimed.meta.changes) return { state: 'stop' };
         submitting = true;
         if (opened) opened.budget.submits--;
         const domain = profile.address.split('@')[1];
@@ -120,9 +123,10 @@ export async function syncMailbox(env: RelayEnv, opened?: OpenInbox): Promise<Dr
 
 export async function resolveMail(
   env: RelayEnv,
-  data: { generation?: unknown; uid?: unknown; validity?: unknown; action?: unknown },
+  data: { sourceId?: unknown; generation?: unknown; uid?: unknown; validity?: unknown; action?: unknown },
 ) {
-  const row = await active(env);
+  if (data.sourceId !== undefined && typeof data.sourceId !== 'string') throw changed();
+  const row = await active(env, data.sourceId);
   if (
     !row ||
     row.generation !== data.generation ||
@@ -140,18 +144,18 @@ export async function resolveMail(
     }));
     result = await env.DB.prepare(
       `UPDATE mailbox_relay SET last_uid=?,uid_validity=?,problem=NULL,lock_id=NULL,lock_until=0
-      WHERE slot='active' AND generation=? AND uid_validity=? AND problem='reset' AND lock_until<=?`,
+      WHERE slot=? AND generation=? AND uid_validity=? AND problem='reset' AND lock_until<=?`,
     )
-      .bind(mark.uid, mark.validity, row.generation, row.uid_validity, Date.now())
+      .bind(mark.uid, mark.validity, row.slot, row.generation, row.uid_validity, Date.now())
       .run();
   } else {
     if (!row.in_flight || row.in_flight !== data.uid || (data.action !== 'retry' && data.action !== 'skip'))
       throw changed();
     result = await env.DB.prepare(
       `UPDATE mailbox_relay SET last_uid=CASE WHEN ?='skip' THEN in_flight ELSE last_uid END,
-      in_flight=NULL,problem=NULL,lock_id=NULL,lock_until=0 WHERE slot='active' AND generation=? AND uid_validity=? AND in_flight=? AND lock_until<=?`,
+      in_flight=NULL,problem=NULL,lock_id=NULL,lock_until=0 WHERE slot=? AND generation=? AND uid_validity=? AND in_flight=? AND lock_until<=?`,
     )
-      .bind(data.action, row.generation, row.uid_validity, row.in_flight, Date.now())
+      .bind(data.action, row.slot, row.generation, row.uid_validity, row.in_flight, Date.now())
       .run();
   }
   if (!result.meta.changes) throw changed();

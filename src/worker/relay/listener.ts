@@ -10,8 +10,8 @@ const segmentMs = 5 * 60_000;
 // Cron executions have a seconds offset within the minute. Cover a full tick plus connection setup.
 const handoffGraceMs = 90_000;
 const heartbeatMs = 45_000;
-export function segmentWindow(scheduledTime: number) {
-  const epoch = Math.floor(scheduledTime / segmentMs) * segmentMs;
+export function segmentWindow(scheduledTime: number, offset = 0) {
+  const epoch = Math.floor((scheduledTime - offset) / segmentMs) * segmentMs + offset;
   return { epoch, until: epoch + segmentMs + handoffGraceMs };
 }
 
@@ -115,7 +115,7 @@ async function watchInbox(
       const candidates = available.slice(0, budget.submits);
       if (candidates.length || validity !== current.uid_validity) {
         budget.batches--;
-        const result = await syncMailbox(env, {
+        const result = await syncMailbox(env, current.slot, {
           client,
           validity,
           expectedValidity: current.uid_validity,
@@ -154,20 +154,40 @@ async function watchInbox(
   }
 }
 
+// Stagger consecutive sources across the five minute window. Each Cron invocation opens
+// at most one listener, so a busy mailbox retains its own Worker subrequest budget.
+export async function superviseMailboxes(env: RelayEnv, scheduledTime: number) {
+  if (scheduledTime + segmentMs + handoffGraceMs <= Date.now()) return;
+  const { results } = await env.DB.prepare(
+    "SELECT slot,paused,listener_epoch,listener_until,lock_until,in_flight,problem FROM mailbox_relay WHERE slot GLOB 'active*' ORDER BY rowid",
+  ).all<Pick<Route, 'slot' | 'paused' | 'listener_epoch' | 'listener_until' | 'lock_until' | 'in_flight' | 'problem'>>();
+  const now = Date.now();
+  const candidates = results.map((row, index) => ({ row, window: segmentWindow(scheduledTime, index * 60_000) }))
+    .filter(({ row, window }) =>
+      !row.paused && window.until > now && row.problem !== 'reset' &&
+      (row.in_flight === null || row.lock_until > now) &&
+      (row.listener_epoch < window.epoch || (row.listener_epoch === window.epoch && row.listener_until <= now)))
+    .sort((a, b) => Number(a.row.listener_until > now) - Number(b.row.listener_until > now) ||
+      a.row.listener_epoch - b.row.listener_epoch);
+  const next = candidates[0];
+  if (next) await runMailboxSegment(env, scheduledTime, next.window, next.row.slot);
+}
+
 export async function runMailboxSegment(
   env: RelayEnv,
   scheduledTime: number,
   window = segmentWindow(scheduledTime),
+  sourceId = 'active',
 ) {
   if (window.until <= Date.now()) return;
   const token = crypto.randomUUID();
   const leaseEnd = () => Math.min(window.until, Date.now() + 2 * heartbeatMs);
   const row = await env.DB.prepare(
     `UPDATE mailbox_relay SET listener_token=?,listener_epoch=?,listener_until=?,listener_mode='connecting'
-    WHERE slot='active' AND (in_flight IS NULL OR lock_until>?) AND COALESCE(problem,'')!='reset'
+    WHERE slot=? AND paused=0 AND (in_flight IS NULL OR lock_until>?) AND COALESCE(problem,'')!='reset'
     AND (listener_epoch<? OR (listener_epoch=? AND listener_until<=?)) RETURNING *`,
   )
-    .bind(token, window.epoch, leaseEnd(), Date.now(), window.epoch, window.epoch, Date.now())
+    .bind(token, window.epoch, leaseEnd(), sourceId, Date.now(), window.epoch, window.epoch, Date.now())
     .first<Route>();
   if (!row) return;
 
@@ -181,11 +201,11 @@ export async function runMailboxSegment(
       await delay(heartbeatMs, signal);
       if (signal.aborted) return;
       const updated = await env.DB.prepare(
-        "UPDATE mailbox_relay SET listener_until=? WHERE slot='active' AND listener_token=?",
+        "UPDATE mailbox_relay SET listener_until=? WHERE slot=? AND listener_token=? AND paused=0",
       )
-        .bind(leaseEnd(), token)
+        .bind(leaseEnd(), sourceId, token)
         .run();
-      if (!updated.meta.changes) return;
+      if (!updated.meta.changes) controller.abort();
     }
   }
   const heartbeats = heartbeat().catch(() => controller.abort());
@@ -193,9 +213,9 @@ export async function runMailboxSegment(
     env.DB.prepare(
       `UPDATE mailbox_relay SET listener_mode=?,checked_at=?,
     problem=CASE WHEN problem IN ('imap','oauth') AND in_flight IS NULL THEN NULL ELSE problem END
-    WHERE slot='active' AND listener_token=?`,
+    WHERE slot=? AND listener_token=?`,
     )
-      .bind(mode, Date.now(), token)
+      .bind(mode, Date.now(), sourceId, token)
       .run();
 
   // A Free-plan invocation has a finite subrequest budget. A saturated segment releases its claim
@@ -205,8 +225,8 @@ export async function runMailboxSegment(
     const profile: MailboxProfile = JSON.parse(row.profile);
     for (let attempt = 0; attempt < 4 && !signal.aborted; attempt++) {
       try {
-        const current = attempt ? await active(env) : row;
-        if (!current || current.generation !== row.generation || current.uid_validity !== row.uid_validity)
+        const current = attempt ? await active(env, sourceId) : row;
+        if (!current || current.paused || current.generation !== row.generation || current.uid_validity !== row.uid_validity)
           return;
         const auth = await routeAuth(env, current, profile);
         await withInbox(
@@ -223,9 +243,9 @@ export async function runMailboxSegment(
         await env.DB.prepare(
           `UPDATE mailbox_relay SET listener_mode='connecting',
           problem=CASE WHEN in_flight IS NULL AND (problem IS NULL OR problem IN ('imap','oauth')) THEN ? ELSE problem END
-          WHERE slot='active' AND listener_token=?`,
+          WHERE slot=? AND listener_token=?`,
         )
-          .bind(issue, token)
+          .bind(issue, sourceId, token)
           .run();
         if (attempt < 3) await delay(1000 * 2 ** attempt, signal);
       }
@@ -236,9 +256,9 @@ export async function runMailboxSegment(
     await heartbeats;
     // A predecessor can finish after the successor has started.
     await env.DB.prepare(
-      "UPDATE mailbox_relay SET listener_until=0,listener_token=NULL,listener_mode=NULL WHERE slot='active' AND listener_token=?",
+      "UPDATE mailbox_relay SET listener_until=0,listener_token=NULL,listener_mode=NULL WHERE slot=? AND listener_token=?",
     )
-      .bind(token)
+      .bind(sourceId, token)
       .run();
   }
 }

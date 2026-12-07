@@ -8,8 +8,8 @@ export default {
   ...worker,
   async fetch(request: Request, env: RelayEnv) {
     if (new URL(request.url).pathname !== '/test/segment') return worker.fetch(request, env);
-    const window = await request.json<{ epoch: number; until: number }>();
-    await runMailboxSegment(env, Date.now(), window);
+    const window = await request.json<{ epoch: number; until: number; sourceId?: string }>();
+    await runMailboxSegment(env, Date.now(), window, window.sourceId);
     return new Response('done');
   },
 };

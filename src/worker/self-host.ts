@@ -3,9 +3,9 @@ import { getSession, verifiedClientFingerprint } from './auth';
 import { apiError, assertSameOrigin, HttpError, json, readJson, withSecurityHeaders } from './http';
 import { type RelayEnv } from './relay/profile';
 import { RelayFailure } from './relay/protocol';
-import { confirmSetup, startSetup, status } from './relay/store';
+import { active, cancelSetup, confirmSetup, setPaused, startSetup, status } from './relay/store';
 import { resolveMail, syncMailbox } from './relay/sync';
-import { runMailboxSegment } from './relay/listener';
+import { superviseMailboxes } from './relay/listener';
 
 async function handle(request: Request, env: RelayEnv) {
   const url = new URL(request.url);
@@ -34,7 +34,19 @@ async function handle(request: Request, env: RelayEnv) {
   const data = await readJson<Record<string, unknown>>(request);
   if (path === '/api/relay/setup') await startSetup(env, data);
   else if (path === '/api/relay/confirm') await confirmSetup(env, data?.id, data?.code);
-  else if (path === '/api/relay/check') await syncMailbox(env);
+  else if (path === '/api/relay/cancel') await cancelSetup(env, data?.id);
+  else if (path === '/api/relay/pause') await setPaused(env, data?.sourceId, data?.paused);
+  else if (path === '/api/relay/check') {
+    if (data?.sourceId !== undefined && typeof data.sourceId !== 'string')
+      throw new HttpError(400, 'invalid_source', '请选择要检查的来源邮箱。');
+    const source = await active(env, data?.sourceId);
+    if (source) {
+      if (source.paused) throw new HttpError(409, 'source_paused', '请恢复中转后再检查新信。');
+      await syncMailbox(env, source.slot);
+    } else if (data?.sourceId !== undefined) {
+      throw new HttpError(404, 'source_not_found', '找不到这个来源邮箱。');
+    }
+  }
   else if (path === '/api/relay/resolve') await resolveMail(env, data);
   else throw new HttpError(404, 'not_found', '找不到此接口。');
   return json(await status(env));
@@ -59,6 +71,6 @@ export default {
     }
   },
   async scheduled(event: ScheduledController, env: RelayEnv) {
-    await runMailboxSegment(env, event.scheduledTime);
+    await superviseMailboxes(env, event.scheduledTime);
   },
 } satisfies ExportedHandler<RelayEnv>;

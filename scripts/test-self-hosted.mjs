@@ -14,25 +14,30 @@ const work = await mkdtemp(join(tmpdir(), 'postway-imap-'));
 const cert = join(work, 'fixture.crt'),
   key = join(work, 'fixture.key');
 const source = 'relay@example.test',
+  secondSource = 'qq-relay@example.test',
   target = 'target@example.test',
   author = 'author@example.test';
 const password = randomUUID(),
   adminPassword = randomUUID();
 const inbox = [],
+  secondInbox = [],
   delivered = [],
   commands = [];
 let supportsIdle = false,
   refuseIdle = false,
   unavailableUntil = 0,
   dropBody = false,
+  rejectSecondLogin = false,
   holdReceipt;
 const imapClients = new Map();
 const scans = [];
 let connections = 0;
-function addMail(raw) {
-  inbox.push(raw);
+function addMail(raw, recipient) {
+  const destinationInbox = recipient === secondSource ? secondInbox : inbox;
+  destinationInbox.push(raw);
   for (const [socket, state] of imapClients) {
-    if (state.idleTag) socket.write('* ' + inbox.length + ' EXISTS\r\n');
+    if (state.idleTag && state.inbox === destinationInbox)
+      socket.write('* ' + destinationInbox.length + ' EXISTS\r\n');
   }
 }
 const servers = [],
@@ -91,7 +96,7 @@ function listen(tls, onClient, upgrade = false) {
   });
 }
 function imap(socket, greet) {
-  const state = { id: ++connections, idleTag: '', loggedIn: false };
+  const state = { id: ++connections, idleTag: '', loggedIn: false, inbox };
   imapClients.set(socket, state);
   socket.once('close', () => imapClients.delete(socket));
   if (Date.now() < unavailableUntil) {
@@ -114,7 +119,9 @@ function imap(socket, greet) {
       replies.push('* CAPABILITY IMAP4rev1 ID' + (supportsIdle && state.loggedIn ? ' IDLE' : ''));
     else if (cmd === 'ID') replies.push('* ID ("name" "test")');
     else if (cmd === 'LOGIN') {
-      if (!line.includes(password)) result = 'NO [AUTHENTICATIONFAILED]';
+      if (line.includes(secondSource)) state.inbox = secondInbox;
+      if (!line.includes(password) || (state.inbox === secondInbox && rejectSecondLogin))
+        result = 'NO [AUTHENTICATIONFAILED]';
       else state.loggedIn = true;
     } else if (cmd === 'LIST') replies.push('* LIST () "/" "INBOX"');
     else if (cmd === 'LSUB') replies.push('* LSUB () "/" "INBOX"');
@@ -130,9 +137,9 @@ function imap(socket, greet) {
     } else if (cmd === 'SELECT' || cmd === 'EXAMINE') {
       replies.push(
         '* FLAGS (\\Seen)',
-        '* ' + inbox.length + ' EXISTS',
+        '* ' + state.inbox.length + ' EXISTS',
         '* OK [UIDVALIDITY ' + validity + '] stable',
-        '* OK [UIDNEXT ' + (inbox.length + 1) + '] next',
+        '* OK [UIDNEXT ' + (state.inbox.length + 1) + '] next',
       );
       result = 'OK [READ-ONLY] Selected';
     } else if (cmd === 'UID FETCH' || cmd === 'FETCH') {
@@ -143,14 +150,15 @@ function imap(socket, greet) {
         return;
       }
       const range = args[cmd === 'UID FETCH' ? 1 : 0].split(':');
+      const messages = state.inbox;
       const lo = Number(range[0]),
-        hi = range[1] === '*' ? inbox.length : Number(range[1] ?? range[0]);
+        hi = range[1] === '*' ? messages.length : Number(range[1] ?? range[0]);
       for (
         let uid = Math.max(1, Math.min(lo, hi));
-        uid <= Math.min(inbox.length, Math.max(lo, hi));
+        uid <= Math.min(messages.length, Math.max(lo, hi));
         uid++
       ) {
-        const raw = inbox[uid - 1],
+        const raw = messages[uid - 1],
           length = Buffer.byteLength(raw);
         if (line.includes('BODY.PEEK[]')) {
           commands.push('PEEK');
@@ -179,7 +187,7 @@ function smtp(socket, greet) {
         socket.write('554 message rejected\r\n');
         return;
       }
-      if (destination === source) addMail(raw);
+      if (destination === source || destination === secondSource) addMail(raw, destination);
       else if (destination === target) delivered.push(raw);
       else assert.fail('unexpected SMTP envelope');
       if (loseAck && destination === target) {
@@ -195,7 +203,7 @@ function smtp(socket, greet) {
     if (line.startsWith('EHLO')) socket.write('250-fixture\r\n250 AUTH PLAIN\r\n');
     else if (line.startsWith('AUTH PLAIN ')) {
       const [, user, pass] = Buffer.from(line.slice(11), 'base64').toString().split('\0');
-      authenticated = (user === source || user === author) && pass === password;
+      authenticated = (user === source || user === secondSource || user === author) && pass === password;
       socket.write(authenticated ? '235 authenticated\r\n' : '535 invalid\r\n');
     } else if (!authenticated) socket.write('530 authenticate\r\n');
     else if (line.startsWith('MAIL FROM:')) socket.write('250 ok\r\n');
@@ -255,9 +263,29 @@ try {
   };
   runtime = new Miniflare(options);
   let db = await runtime.getD1Database('DB');
-  for (const migration of (await readdir('migrations-imap')).sort()) {
-    await db.exec((await readFile('migrations-imap/' + migration, 'utf8')).replaceAll('\n', ' '));
+  const migrations = (await readdir('migrations-imap')).sort();
+  async function migrate(name) {
+    const sql = await readFile('migrations-imap/' + name, 'utf8');
+    // D1 batch is transactional. Match Wrangler's migration behavior across all statements.
+    await db.batch(sql.replace(/^--.*$/gm, '').split(';').filter((part) => part.trim()).map((part) => db.prepare(part.trim())));
   }
+  for (const migration of migrations.slice(0, 2)) await migrate(migration);
+  await db.prepare(`INSERT INTO mailbox_relay
+    (slot,generation,source_key,profile,credential,uid_validity,last_uid,lock_id,lock_until,in_flight,problem,
+    checked_at,sent_at,listener_epoch,listener_token,listener_until,listener_mode)
+    VALUES ('active','legacy-generation','legacy-source','{}','legacy-encrypted','42',19,'old-lock',100,20,
+    'uncertain',80,70,2,'legacy-listener',102,'poll')`).run();
+  await db.prepare(`INSERT INTO mailbox_relay
+    (slot,generation,source_key,profile,credential,uid_validity,last_uid,confirmation,expires_at)
+    VALUES ('pending','legacy-pending','legacy-source','{}','legacy-setup','42',19,'code-hash',440)`).run();
+  const legacy = (await db.prepare('SELECT * FROM mailbox_relay ORDER BY slot').all()).results;
+  for (const migration of migrations.slice(2)) await migrate(migration);
+  const migrated = (await db.prepare('SELECT * FROM mailbox_relay ORDER BY slot').all()).results;
+  assert.deepEqual(migrated, legacy.map((row) => ({ ...row, target_slot: null, paused: 0 })));
+  const legacyCommit = await db.prepare(`UPDATE mailbox_relay SET last_uid=20,in_flight=NULL
+    WHERE slot='active' AND lock_id='old-lock'`).run();
+  assert.equal(legacyCommit.meta.changes, 1, 'previous Worker still writes to migrated active row');
+  await db.prepare('DELETE FROM mailbox_relay').run();
   const base = 'https://settings.example.test';
   let cookie = '';
   async function api(path, data, expected = 200) {
@@ -281,21 +309,21 @@ try {
     tls: { ca: tls.cert },
     auth: { user: author, pass: password },
   });
-  async function incoming(subject) {
+  async function incoming(subject, recipient = source) {
     await external.sendMail({
       from: author,
-      to: source,
+      to: recipient,
       replyTo: 'replies@example.test',
       subject,
       text: 'source text',
       html: '<b>source text</b>',
       cc: 'extra@example.test',
-      envelope: { from: author, to: [source] },
+      envelope: { from: author, to: [recipient] },
       attachments: [{ filename: 'receipt.bin', content: Buffer.from([0, 1, 255]) }],
     });
   }
-  async function manual() {
-    await api('/api/relay/check', {});
+  async function manual(sourceId) {
+    await api('/api/relay/check', sourceId ? { sourceId } : {});
   }
   await incoming('older mail');
   const config = {
@@ -406,11 +434,11 @@ try {
     throw new Error('Timed out waiting for ' + label);
   }
   const idleCount = () => [...imapClients.values()].filter((x) => x.idleTag).length;
-  function segment(epoch, duration) {
+  function segment(epoch, duration, sourceId) {
     const request = runtime
       .dispatchFetch(base + '/test/segment', {
         method: 'POST',
-        body: JSON.stringify({ epoch, until: Date.now() + duration }),
+        body: JSON.stringify({ epoch, until: Date.now() + duration, sourceId }),
       })
       .then(async (r) => assert.equal(r.status, 200, await r.text()));
     // Report the original assertion if cleanup closes a still-running fixture request.
@@ -532,6 +560,51 @@ try {
     uid: unresolved.inFlight,
     action: 'skip',
   });
+  const receiptCount = delivered.length;
+  const secondSetup = await api('/api/relay/setup', { ...config, sourceId: null, address: secondSource });
+  const sameSourceUpdate = await api('/api/relay/setup', { ...config, sourceId: 'active' });
+  assert.equal(sameSourceUpdate.pendingSources.length, 2, 'pending configurations are independent');
+  const secondCode = (await PostalMime.parse(delivered[receiptCount])).text.match(/[0-9A-F]{12}/)[0];
+  const secondRequest = secondSetup.pendingSources[0];
+  await api('/api/relay/confirm', { id: secondRequest.id, code: secondCode });
+  const legacyRequest = sameSourceUpdate.pendingSources.find((item) => item.sourceId === 'active');
+  await api('/api/relay/cancel', { id: legacyRequest.id });
+  let multi = await api('/api/relay');
+  assert.equal(multi.sources.length, 2);
+  assert.equal(multi.pendingSources.length, 0);
+  const secondId = multi.sources.find((item) => item.profile.address === secondSource).id;
+  await api('/api/relay/setup', { ...config, sourceId: null, address: secondSource }, 409);
+  await api('/api/relay/check', { sourceId: 'active:missing' }, 404);
+
+  await segment(9, 500, secondId);
+  const both = [segment(10, 4_000, 'active'), segment(10, 4_000, secondId)];
+  await waitFor(() => idleCount() === 2, 'independent live sources');
+  await Promise.all([incoming('multi original'), incoming('multi second', secondSource)]);
+  await waitFor(() => hasMail('multi original'), 'original delivery');
+  await waitFor(() => hasMail('multi second'), 'second delivery');
+  await Promise.all(both);
+  await api('/api/relay/pause', { sourceId: secondId, paused: true });
+  await Promise.all([incoming('original while second paused'), incoming('second while paused', secondSource)]);
+  await api('/api/relay/check', { sourceId: secondId }, 409);
+  await manual('active');
+  assert.ok(await hasMail('original while second paused'));
+  assert.ok(!(await hasMail('second while paused')));
+  await api('/api/relay/pause', { sourceId: secondId, paused: false });
+  rejectSecondLogin = true;
+  await Promise.all([incoming('original while second broken'), manual(secondId)]);
+  await manual('active');
+  assert.ok(await hasMail('original while second broken'));
+  multi = await api('/api/relay');
+  assert.equal(multi.sources.find((item) => item.id === secondId).issue, 'imap');
+  assert.equal(multi.sources.find((item) => item.id === 'active').issue, null);
+  rejectSecondLogin = false;
+  await manual(secondId);
+  assert.ok(await hasMail('second while paused'));
+  for (const subject of ['multi original', 'multi second', 'original while second paused', 'second while paused']) {
+    assert.equal((await subjects()).filter((value) => value === subject).length, 1, subject);
+  }
+  console.log('Verified legacy state migration, parallel source delivery, independent confirmation, pause and recovery.');
+
   console.log(
     'Verified IDLE on two live sockets, same-epoch fencing, arrivals during and after handover, disconnection and interrupted BODY.PEEK, unique SMTP receipts, and fallback on the same connection (' +
       (secondScan.at - firstScan.at) +

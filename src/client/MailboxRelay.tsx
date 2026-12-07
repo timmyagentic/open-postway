@@ -1,6 +1,8 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import {
+  maxRelaySources,
   presetHosts,
+  type ActiveRelay,
   type MailboxProfile,
   type MailboxStatus,
   type Provider,
@@ -71,11 +73,13 @@ function ServerFields({ kind, existing }: { kind: 'imap' | 'smtp'; existing?: Se
 
 function Setup({
   active,
+  destination,
   google,
   busy,
   submit,
 }: {
   active?: MailboxProfile;
+  destination?: string;
   google: boolean;
   busy: boolean;
   submit: (body: object) => void;
@@ -181,9 +185,9 @@ function Setup({
         </label>
         <label>
           目标邮箱
-          <input name="destination" type="email" required defaultValue={active?.destination} />
+          <input name="destination" type="email" required defaultValue={active?.destination ?? destination} />
         </label>
-        <p className="field-hint">确认码会寄到这个地址。启用后，仅处理连接以来的新邮件。</p>
+        <p className="field-hint">确认码会寄到目标邮箱。新接入的邮箱从当前收件箱末尾开始中转。</p>
         <button className="primary">{busy ? '正在连接…' : '连接并发送确认码'}</button>
       </fieldset>
     </form>
@@ -193,15 +197,16 @@ function Setup({
 export default function MailboxRelay() {
   const [state, setState] = useState<MailboxStatus>();
   const [busy, setBusy] = useState(false);
-  const [edit, setEdit] = useState(false);
+  const [editor, setEditor] = useState<{ source?: ActiveRelay }>();
   const [error, setError] = useState('');
-  const [code, setCode] = useState('');
+
   async function load() {
     setState(await api<MailboxStatus>('/api/relay'));
   }
   useEffect(() => {
     void load().catch((err) => setError(err.message));
   }, []);
+
   async function action(path: string, data: object) {
     setBusy(true);
     setError('');
@@ -209,8 +214,7 @@ export default function MailboxRelay() {
       setState(
         await api<MailboxStatus>('/api/relay/' + path, { method: 'POST', body: JSON.stringify(data) }),
       );
-      setEdit(false);
-      setCode('');
+      if (path === 'setup') setEditor(undefined);
     } catch (err) {
       setError((err as Error).message);
       await load().catch(() => {});
@@ -218,19 +222,26 @@ export default function MailboxRelay() {
       setBusy(false);
     }
   }
-  const route = state?.active;
-  function resolve(choice: string) {
-    if (route)
-      void action('resolve', {
-        generation: route.generation,
-        validity: route.uidValidity,
-        uid: route.inFlight,
-        action: choice,
-      });
+
+  const sources = state?.sources ?? [];
+  const pending = state?.pendingSources ?? [];
+  const canAdd = sources.length + pending.filter((p) => !sources.some((s) => s.id === p.sourceId)).length < maxRelaySources;
+  const openEditor = editor ?? (state && !sources.length && !pending.length ? {} : undefined);
+
+  function resolve(route: ActiveRelay, choice: string) {
+    void action('resolve', {
+      sourceId: route.id,
+      generation: route.generation,
+      validity: route.uidValidity,
+      uid: route.inFlight,
+      action: choice,
+    });
   }
+
   return (
     <main className="settings mailbox-settings">
       <h1>邮箱中转</h1>
+      {state?.senderAddress && <p>统一代发地址 {state.senderAddress}</p>}
       {error && <p role="alert">{error}</p>}
       {!state &&
         (error ? (
@@ -246,14 +257,70 @@ export default function MailboxRelay() {
         ) : (
           <p role="status">正在读取设置…</p>
         ))}
-      {route && (
-        <section>
-          <h2>当前中转</h2>
-          <p className="mail-path">
-            <strong>{route.profile.address}</strong> → <strong>{route.profile.destination}</strong>
+      {state && (sources.length > 0 || pending.length > 0) && (
+        <div className="mail-actions">
+          <button className="primary" disabled={busy || !canAdd} onClick={() => setEditor({})}>
+            添加来源邮箱
+          </button>
+          {!canAdd && <p>此实例可管理 {maxRelaySources} 个来源邮箱。</p>}
+        </div>
+      )}
+      {openEditor && state && (
+        <section aria-labelledby="source-editor-heading">
+          <h2 id="source-editor-heading">{openEditor.source ? '修改中转设置' : '连接邮箱'}</h2>
+          <Setup
+            key={openEditor.source?.id ?? 'new-source'}
+            active={openEditor.source?.profile}
+            destination={sources[0]?.profile.destination ?? pending[0]?.destination}
+            google={state.googleEnabled}
+            busy={busy}
+            submit={(body) => void action('setup', { ...body, sourceId: openEditor.source?.id ?? null })}
+          />
+          {editor && (
+            <div className="mail-actions">
+              <button disabled={busy} onClick={() => setEditor(undefined)}>收起设置</button>
+            </div>
+          )}
+        </section>
+      )}
+      {pending.map((request) => (
+        <section key={request.id} aria-labelledby={'pending-' + request.id}>
+          <h2 id={'pending-' + request.id}>确认 {request.address}</h2>
+          <p>请查看 {request.destination} 收到的确认邮件。</p>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const code = new FormData(e.currentTarget).get('code');
+              void action('confirm', { id: request.id, code });
+            }}
+          >
+            <label>
+              12 位确认码
+              <input
+                name="code"
+                autoComplete="one-time-code"
+                autoCapitalize="characters"
+                required
+                pattern="[0-9A-Fa-f]{12}"
+                maxLength={12}
+              />
+            </label>
+            <div className="mail-actions">
+              <button className="primary" disabled={busy}>启用中转</button>
+              <button type="button" disabled={busy} onClick={() => void action('cancel', { id: request.id })}>
+                取消待确认设置
+              </button>
+            </div>
+          </form>
+        </section>
+      ))}
+      {sources.map((route) => (
+        <section key={route.id} aria-labelledby={'source-' + route.id}>
+          <h2 id={'source-' + route.id}>{route.profile.address}</h2>
+          <p className="mail-path">转发至 <strong>{route.profile.destination}</strong></p>
+          <p>
+            {route.paused ? '已暂停' : route.listener ? listening[route.listener] : '等待监听任务启动'}
           </p>
-          {state?.senderAddress && <p>代发地址 {state.senderAddress}</p>}
-          <p>{route.listener ? listening[route.listener] : '等待监听任务启动'}</p>
           {route.checkedAt && <p>上次检查 {new Date(route.checkedAt).toLocaleString()}</p>}
           {route.sentAt && <p>上次成功代发 {new Date(route.sentAt).toLocaleString()}</p>}
           {route.issue && (
@@ -263,77 +330,38 @@ export default function MailboxRelay() {
             </p>
           )}
           <div className="mail-actions">
-            <button disabled={busy} onClick={() => void action('check', {})}>
-              {busy ? '正在处理…' : '立即检查新信'}
+            <button disabled={busy || route.paused} onClick={() => void action('check', { sourceId: route.id })}>
+              立即检查新信
             </button>
-            <button disabled={busy} onClick={() => setEdit(!edit)}>
-              {edit ? '收起设置' : '修改中转设置'}
+            <button
+              disabled={busy}
+              onClick={() => void action('pause', { sourceId: route.id, paused: !route.paused })}
+            >
+              {route.paused ? '恢复中转' : '暂停中转'}
+            </button>
+            <button disabled={busy} onClick={() => setEditor({ source: route })}>
+              修改中转设置
             </button>
           </div>
           {route.inFlight && !route.busy && (
             <div className="mail-actions">
-              <button disabled={busy} onClick={() => resolve('skip')}>
+              <button disabled={busy} onClick={() => resolve(route, 'skip')}>
                 跳过此信并继续
               </button>
               {route.issue !== 'oversize' && (
-                <button disabled={busy} onClick={() => resolve('retry')}>
+                <button disabled={busy} onClick={() => resolve(route, 'retry')}>
                   重新尝试此信
                 </button>
               )}
             </div>
           )}
           {route.issue === 'reset' && (
-            <button disabled={busy} onClick={() => resolve('baseline')}>
+            <button disabled={busy} onClick={() => resolve(route, 'baseline')}>
               从现在恢复中转
             </button>
           )}
-          {!route.sentAt && !route.issue && <p>从另一个邮箱给中转地址寄一封新信，再去目标邮箱查看。</p>}
         </section>
-      )}
-      {state?.pending && (
-        <section>
-          <h2>确认目标邮箱</h2>
-          <p>请查看 {state.pending.destination} 收到的确认邮件。</p>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void action('confirm', { id: state.pending?.id, code });
-            }}
-          >
-            <label>
-              12 位确认码
-              <input
-                autoComplete="one-time-code"
-                autoCapitalize="characters"
-                value={code}
-                onChange={(e) => setCode(e.target.value)}
-                required
-                pattern="[0-9A-Fa-f]{12}"
-                maxLength={12}
-              />
-            </label>
-            <div className="mail-actions">
-              <button className="primary" disabled={busy}>
-                启用中转
-              </button>
-              <button type="button" disabled={busy} onClick={() => setEdit(!edit)}>
-                重新设置
-              </button>
-            </div>
-          </form>
-        </section>
-      )}
-      {state && (edit || (!route && !state.pending)) && (
-        <section>
-          <h2>连接邮箱</h2>
-          <Setup
-            active={route?.profile}
-            google={state.googleEnabled}
-            busy={busy}
-            submit={(body) => void action('setup', body)}
-          />
-        </section>
-      )}
+      ))}
     </main>
   );
 }
