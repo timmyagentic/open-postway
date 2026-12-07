@@ -22,19 +22,29 @@ export type MailboxProfile = {
 export type RelayIssue =
   'imap' | 'smtp' | 'rejected' | 'oauth' | 'message' | 'oversize' | 'uncertain' | 'reset';
 
+export const maxRelaySources = 5;
+
+export type ActiveRelay = {
+  id: string;
+  profile: MailboxProfile;
+  generation: string;
+  uidValidity: string;
+  inFlight: number | null;
+  checkedAt: number | null;
+  sentAt: number | null;
+  issue: RelayIssue | null;
+  busy: boolean;
+  paused: boolean;
+  listener?: 'connecting' | 'idle' | 'poll' | null;
+};
+
+export type PendingRelay = { id: string; sourceId: string; address: string; destination: string };
+
 export type MailboxStatus = {
   googleEnabled: boolean;
   senderAddress?: string;
-  active: {
-    profile: MailboxProfile;
-    generation: string;
-    uidValidity: string;
-    inFlight: number | null;
-    checkedAt: number | null;
-    sentAt: number | null;
-    issue: RelayIssue | null;
-    busy: boolean;
-    listener?: 'connecting' | 'idle' | 'poll' | null;
-  } | null;
-  pending: { id: string; destination: string } | null;
+  sources: ActiveRelay[];
+  pendingSources: PendingRelay[];
+  active: ActiveRelay | null;
+  pending: PendingRelay | null;
 };

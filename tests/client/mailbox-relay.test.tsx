@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import MailboxRelay from '../../src/client/MailboxRelay';
 
@@ -13,12 +13,12 @@ it('shows presets and submits the custom endpoints, then requires the code sent 
     if (path.endsWith('/setup')) {
       calls.push(JSON.parse(String(init?.body)));
       return Response.json({
-        active: null,
-        pending: { id: 'id', destination: 'target@example.net' },
+        sources: [],
+        pendingSources: [{ id: 'id', sourceId: 'active:test', address: 'relay@example.org', destination: 'target@example.net' }],
         googleEnabled: false,
       });
     }
-    return Response.json({ active: null, pending: null, googleEnabled: false });
+    return Response.json({ sources: [], pendingSources: [], googleEnabled: false });
   });
   render(<MailboxRelay />);
   const preset = await screen.findByLabelText('邮箱服务商');
@@ -61,8 +61,10 @@ it.each([
   vi.stubGlobal('fetch', async () =>
     Response.json({
       googleEnabled: false,
-      pending: null,
-      active: {
+      pendingSources: [],
+      sources: [{
+        id: 'active',
+        paused: false,
         profile: { address: 'relay@example.org', destination: 'target@example.net' },
         generation: 'test',
         uidValidity: '42',
@@ -72,9 +74,36 @@ it.each([
         issue: null,
         busy: false,
         listener,
-      },
+      }],
     }),
   );
   render(<MailboxRelay />);
   expect(await screen.findByText(label)).toBeTruthy();
+});
+
+it('adds a separate source with the default destination and addresses actions to one mailbox', async () => {
+  const calls: Record<string, unknown>[] = [];
+  const view = {
+    googleEnabled: false,
+    pendingSources: [],
+    sources: ['original', 'another'].map((id) => ({
+      id,
+      paused: false,
+      profile: { provider: '163', address: id + '@example.test', destination: 'target@example.net' },
+    })),
+  };
+  vi.stubGlobal('fetch', async (_path: string, init?: RequestInit) => {
+    if (init?.method === 'POST') calls.push(JSON.parse(String(init.body)));
+    return Response.json(view);
+  });
+  render(<MailboxRelay />);
+  const second = await screen.findByRole('region', { name: 'another@example.test' });
+  fireEvent.click(within(second).getByRole('button', { name: '暂停中转' }));
+  const add = screen.getByRole<HTMLButtonElement>('button', { name: '添加来源邮箱' });
+  await waitFor(() => expect(add.disabled).toBe(false));
+  fireEvent.click(add);
+  const editor = screen.getByRole('region', { name: '连接邮箱' });
+  expect((within(editor).getByLabelText('目标邮箱') as HTMLInputElement).value).toBe('target@example.net');
+  expect((within(editor).getByLabelText('中转邮箱') as HTMLInputElement).value).toBe('');
+  expect(calls).toEqual([{ sourceId: 'another', paused: true }]);
 });

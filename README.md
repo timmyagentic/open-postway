@@ -6,7 +6,7 @@ OpenPostway collects new mail from a mailbox you own and re-sends it to the inbo
 
 ## Self-host
 
-The default installation runs a single administrator's IMAP/SMTP relay on Cloudflare Workers. It uses one Worker with static assets, one D1 database and a once-a-minute Cron Trigger that supervises overlapping IMAP connections. A mailbox offering IMAP IDLE announces new mail over its connection. Other mailboxes are checked every ten seconds on the same connection. The settings page uses a workers.dev URL. Your existing mailbox supplies both incoming and outgoing mail. Gmail, QQ and NetEase 163 have presets. Other providers, including mailboxes on your own domain, support custom servers.
+The default installation runs a single administrator's IMAP/SMTP relay with up to five source mailboxes on Cloudflare Workers. It uses one Worker with static assets, one D1 database and a once-a-minute Cron Trigger that supervises overlapping IMAP connections. A mailbox offering IMAP IDLE announces new mail over its connection. Other mailboxes are checked every ten seconds on the same connection. The settings page uses a workers.dev URL. Each source has its own incoming and outgoing settings. Gmail, QQ and NetEase 163 have presets. Other providers, including mailboxes on your own domain, support custom servers.
 
 ### 1. Deploy your instance
 
@@ -36,13 +36,13 @@ openssl rand -base64 32 | npx wrangler secret put SESSION_SECRET --config wrangl
 openssl rand -base64 32 | npx wrangler secret put MAIL_ACCOUNT_KEY --config wrangler.self-hosted.jsonc
 ```
 
-For an existing IMAP installation, keep its Worker, D1 database and secrets. In your local `wrangler.self-hosted.jsonc`, change the old `*/5 * * * *` trigger to `* * * * *`. Apply D1 migrations before deploying the new Worker. Run `npm ci`, `npm run db:migrate:remote`, then `npm run deploy:self-hosted` on the updated checkout. Replacing the encryption key requires reconnecting the mailbox.
+For an existing IMAP installation, keep its Worker, D1 database and secrets. In your local `wrangler.self-hosted.jsonc`, change the old `*/5 * * * *` trigger to `* * * * *`. Apply D1 migrations before deploying the new Worker. Run `npm ci`, `npm run db:migrate:remote`, then `npm run deploy:self-hosted` on the updated checkout. The multi-source migration keeps the existing configuration, inbox cursor, and in-flight delivery. Replacing the encryption key requires reconnecting each mailbox.
 
 To open settings directly with a device certificate, attach a Workers Custom Domain and enable Cloudflare client certificate authentication on that hostname. Set `vars.ADMIN_CERT_HOST` to the hostname and `ADMIN_CERT_FINGERPRINTS` to the SHA-256 fingerprint of each trusted client certificate (comma-separated). Deploy these settings together. The device must present a registered certificate on every request. The old workers.dev homepage redirects to the certificate hostname.
 
 ### 2. Connect a mailbox
 
-Open your instance URL and sign in with the administrator password. Choose a preset and enter your relay address, a sender display name if desired, and your destination. The settings page authenticates to IMAP and sends a confirmation code through the configured SMTP account. Enter the 12-character code from the destination mailbox to activate forwarding.
+Open your instance URL and sign in with the administrator password. Choose a preset and enter your relay address, a sender display name if desired, and your destination. Use **添加来源邮箱** to add another source to the existing instance. The first source provides the default destination for new entries. Each source has separate controls to pause, resume, or check it. The settings page authenticates to IMAP and sends a confirmation code through the configured SMTP account. Enter the 12-character code from the destination mailbox to activate forwarding.
 
 | Preset | IMAP / SMTP | How to authorize |
 | --- | --- | --- |
